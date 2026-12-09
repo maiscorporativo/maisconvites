@@ -79,19 +79,34 @@ async function enviarTexto(nome, numero, texto, opcoes = {}) {
   // A Evolution só responde depois do "digitando…" + entrega: 10 s pode estourar e marcar
   // como falha uma mensagem que na verdade foi enviada
   const espera = TIMEOUT + delay + 20000;
-  let { resp, dados } = await chamar('POST', caminho, { number: numero, text: texto, ...(delay ? { delay } : {}) }, espera);
-  if (resp.status === 400) {
-    ({ resp, dados } = await chamar('POST', caminho, {
+  const { resp, dados } = await chamar('POST', caminho, { number: numero, text: texto, ...(delay ? { delay } : {}) }, espera);
+  if (resp.ok) return dados;
+  // Só tenta o formato antigo (v1) se a Evolution recusou o FORMATO do pedido. Qualquer outro
+  // erro (número sem WhatsApp, instância caída…) é o erro verdadeiro: antes ele era escondido
+  // pela resposta do formato antigo ("instance requires property text").
+  if (resp.status === 400 && erroDeFormato(dados)) {
+    const v1 = await chamar('POST', caminho, {
       number: numero, textMessage: { text: texto },
       ...(delay ? { options: { delay, presence: 'composing' } } : {}),
-    }, espera));
+    }, espera);
+    if (v1.resp.ok) return v1.dados;
+    if (!erroDeFormato(v1.dados)) throw new Error(extrairErro(v1.dados));
   }
-  if (!resp.ok) throw new Error(extrairErro(dados));
-  return dados;
+  throw new Error(extrairErro(dados, numero));
 }
 
-function extrairErro(dados) {
+// Erro de validação do corpo do pedido (o servidor espera outro formato de mensagem)
+function erroDeFormato(dados) {
+  return /requires property|is not allowed|must be|textMessage|instance./i.test(JSON.stringify(dados || {}));
+}
+
+function extrairErro(dados, numero) {
   const d = dados?.response?.message || dados?.message || dados?.error || dados;
+  // Evolution v2: número que não tem conta no WhatsApp → [{ exists: false, number, jid }]
+  const lista = Array.isArray(d) ? d : [d];
+  const semConta = lista.find(x => x && typeof x === 'object' && x.exists === false);
+  if (semConta) return `o número +${semConta.number || numero || ''} não tem WhatsApp (confira DDI/DDD e o número no cadastro do convidado)`;
+  if (Array.isArray(d) && d.every(x => typeof x === 'string')) return d.join('; ');
   return typeof d === 'string' ? d : JSON.stringify(d);
 }
 
